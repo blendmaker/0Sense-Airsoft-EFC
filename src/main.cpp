@@ -1,7 +1,7 @@
 /*
- * Airsoft EFC - Advanced Firmware with EEPROM Menu & Pre-Cocking
- * MCU: ATtiny85 (Core: ATTinyCore by SpenceKonde)
- * Pins: PB0 = Trigger (Pullup), PB1 = Motor (FET Driver), PB2/A1 = ADC Voltage
+ * Airsoft EFC - Advanced Firmware with Fast ADC, Auto-Battery Scaling, UVP & Debounce
+ * MCU: ATtiny85 @ 8 MHz (Core: ATTinyCore by SpenceKonde)
+ * Pins: PB0 = Trigger (Pullup), PB1 = Motor (FET Driver), PB2/A1 = ADC Voltage (47k / 10k)
  */
 #include <Arduino.h>
 #include <EEPROM.h>
@@ -9,7 +9,7 @@
 // --- PINS ---
 const int TRIGGER_PIN = 0;   // PB0 (Pin 5) - Trigger
 const int MOTOR_PIN   = 1;   // PB1 (Pin 6) - Motor output
-const int VOLTAGE_PIN = A1;  // PB2 (Pin 7) - Battery voltage (Voltage divider 47k / 10k)
+const int VOLTAGE_PIN = A1;  // PB2 (Pin 7) - Battery voltage
 
 // --- EEPROM ADDRESSES ---
 const int EE_ADDR_SENSITIVITY = 0; // [1..10], 1 = least sensitive, 10 = most sensitive
@@ -21,11 +21,53 @@ int g_sensitivity = 5;
 int g_fireMode    = 1;
 int g_precockLvl  = 1;
 
-int g_adcThreshold = 35;
+int g_deltaThreshold = 12; 
+int g_uvpThreshold   = 449; // Default 2S (6,4 V)
+unsigned long g_inrushDelayMs     = 35;
 unsigned long g_lastCycleDuration = 60; 
 
-const unsigned long MAX_RUNTIME_MS  = 200; // Safety-Cutoff if detection fails
-const unsigned long INRUSH_DELAY_MS = 25;   // Timeout für den Inrush-Bypass (wenn der Motor schon dreht)
+// --- UVP & ACTIVITY TRACKING ---
+bool g_lowBatteryLockout = false;
+unsigned long g_lastActivityTime = 0;
+const unsigned long UVP_CHECK_INTERVAL_MS = 30000; // 30 Sekunden Ruhezeit
+const unsigned long MAX_RUNTIME_MS        = 150;
+
+// --- ADC MEDIAN FILTER (FAST PRESCALER) ---
+int readVoltageMedian() {
+  int samples[5];
+  for (int i = 0; i < 5; i++) {
+    samples[i] = analogRead(VOLTAGE_PIN);
+    delayMicroseconds(25);
+  }
+  for (int i = 0; i < 4; i++) {
+    for (int j = i + 1; j < 5; j++) {
+      if (samples[i] > samples[j]) {
+        int temp = samples[i];
+        samples[i] = samples[j];
+        samples[j] = temp;
+      }
+    }
+  }
+  return samples[2]; 
+}
+
+// --- SOFTWARE DEBOUNCE HELPERS ---
+void waitForTriggerState(uint8_t targetState, unsigned long stableMs) {
+  unsigned long stableStart = millis();
+  while (millis() - stableStart < stableMs) {
+    if (digitalRead(TRIGGER_PIN) != targetState) {
+      stableStart = millis();
+    }
+  }
+}
+
+bool isTriggerStillPressed() {
+  unsigned long start = millis();
+  while (millis() - start < 4) {
+    if (digitalRead(TRIGGER_PIN) == LOW) return true;
+  }
+  return false;
+}
 
 // --- MOTOR BEEPER FUNCTIONS ---
 void beepMotor(int frequency, int duration_ms) {
@@ -59,7 +101,19 @@ void beepCount(int count) {
   }
 }
 
-// --- HELPER: WAITING & TRIGGER HOLD DETECTION ---
+// --- UNDER VOLTAGE PROTECTION ---
+void checkUnderVoltage() {
+  if (g_lowBatteryLockout) return;
+
+  if (readVoltageMedian() < g_uvpThreshold) {
+    g_lowBatteryLockout = true;
+    beepLong();
+    beepLong();
+    beepLong();
+  }
+}
+
+// --- HELPER: MENU SELECTION ---
 bool checkTriggerSelection(unsigned long wait_window_ms) {
   unsigned long start = millis();
   
@@ -69,8 +123,7 @@ bool checkTriggerSelection(unsigned long wait_window_ms) {
       while (digitalRead(TRIGGER_PIN) == LOW) {
         if (millis() - pressStart >= 500) {
           beepLong();
-          while (digitalRead(TRIGGER_PIN) == LOW) { } // wait till release
-          delay(50);
+          waitForTriggerState(HIGH, 30);
           return true;
         }
       }
@@ -82,15 +135,13 @@ bool checkTriggerSelection(unsigned long wait_window_ms) {
 // --- PROGRAMMING MENU SYSTEM ---
 void runSubMenu(int option) {
   int maxValues = 10;
-  if (option == 2) maxValues = 4; // 1=Semi, 2=Binary, 3=Burst, 4=Auto
+  if (option == 2) maxValues = 4;
   if (option == 3) maxValues = 5;
 
   bool selected = false;
-  
   while (!selected) {
     for (int v = 1; v <= maxValues; v++) {
       beepCount(v);
-      
       if (checkTriggerSelection(2000)) {
         if (option == 1) EEPROM.update(EE_ADDR_SENSITIVITY, v);
         if (option == 2) EEPROM.update(EE_ADDR_FIREMODE, v);
@@ -111,32 +162,19 @@ void runProgrammingMode() {
   beepLong();
   delay(500);
 
-  bool inMenu = true;
-  while (inMenu) {
+  while (true) {
     beepCount(1);
-    if (checkTriggerSelection(2000)) {
-      runSubMenu(1);
-      inMenu = false;
-      break;
-    }
+    if (checkTriggerSelection(2000)) { runSubMenu(1); break; }
 
     beepCount(2);
-    if (checkTriggerSelection(2000)) {
-      runSubMenu(2);
-      inMenu = false;
-      break;
-    }
+    if (checkTriggerSelection(2000)) { runSubMenu(2); break; }
 
     beepCount(3);
-    if (checkTriggerSelection(2000)) {
-      runSubMenu(3);
-      inMenu = false;
-      break;
-    }
+    if (checkTriggerSelection(2000)) { runSubMenu(3); break; }
   }
 }
 
-// --- EEPROM LOADER ---
+// --- EEPROM, BATTERY SCALING & UVP THRESHOLDS ---
 void loadEEPROM() {
   g_sensitivity = EEPROM.read(EE_ADDR_SENSITIVITY);
   g_fireMode    = EEPROM.read(EE_ADDR_FIREMODE);
@@ -146,93 +184,70 @@ void loadEEPROM() {
   if (g_fireMode < 1    || g_fireMode > 4)     g_fireMode = 1;
   if (g_precockLvl < 1  || g_precockLvl > 5)   g_precockLvl = 1;
 
-  // 1 = 60 Ticks (~0,85V Drop, sehr unempfindlich)
-  // 10 = 15 Ticks (~0,2V Drop, extrem empfindlich)
-  g_adcThreshold = map(g_sensitivity, 1, 10, 120, 30);
+  int baseThreshold = map(g_sensitivity, 1, 10, 22, 4);
+
+  int idleTicks = readVoltageMedian();
+  int scalePercent = 100;
+
+  if (idleTicks < 610) {
+    // 2S LiPo (< 8,7 V) -> UVP bei 6,4 V
+    scalePercent    = 100;
+    g_inrushDelayMs = 35;
+    g_uvpThreshold  = 449;
+  } else if (idleTicks <= 910) {
+    // 3S LiPo (8,7 V - 13,0 V) -> UVP bei 9,6 V
+    scalePercent    = 70;
+    g_inrushDelayMs = 22;
+    g_uvpThreshold  = 673;
+  } else {
+    // 4S LiPo (> 13,0 V) -> UVP bei 12,8 V
+    scalePercent    = 50;
+    g_inrushDelayMs = 15;
+    g_uvpThreshold  = 897;
+  }
+
+  g_deltaThreshold = (baseThreshold * scalePercent) / 100;
+  if (g_deltaThreshold < 2) g_deltaThreshold = 2;
 }
 
-// --- ADC MEDIAN FILTER ---
-int readVoltageMedian() {
-  int samples[5];
-  for (int i = 0; i < 5; i++) {
-    samples[i] = analogRead(VOLTAGE_PIN);
-    delayMicroseconds(100);
-  }
-  // Bubblesort
-  for (int i = 0; i < 4; i++) {
-    for (int j = i + 1; j < 5; j++) {
-      if (samples[i] > samples[j]) {
-        int temp = samples[i];
-        samples[i] = samples[j];
-        samples[j] = temp;
-      }
-    }
-  }
-  return samples[2]; 
-}
-
-// --- CYCLE DETECTION (STATE MACHINE) ---
+// --- DELTA CYCLE DETECTION ---
 void fireSingleCycle() {
   unsigned long startTime = millis();
-  int minVoltage = 1023;
   bool inrushPassed = false;
   bool gearbox_jammed = false;
-  
-  // Der Inrush-Drop ist immer massiv. Wir nutzen den 3-fachen Threshold.
-  int inrush_threshold = g_adcThreshold * 3;
-  
-  // Zähler, um Kommutator-Rauschen (Spikes) beim Piston-Release herauszufiltern
-  uint8_t release_confirmations = 0; 
 
   digitalWrite(MOTOR_PIN, HIGH);
+  int lastVoltage = readVoltageMedian();
 
   while (true) {
     int currentVoltage = readVoltageMedian();
     unsigned long elapsed = millis() - startTime;
+    int delta = currentVoltage - lastVoltage;
 
     if (!inrushPassed) {
-      // Phase 1: Inrush (Spannung bricht stark ein)
-      if (currentVoltage < minVoltage) {
-        minVoltage = currentVoltage;
-      }
-      
-      // Inrush ist beendet, wenn die Spannung sich signifikant (3x Threshold) erholt
-      // ODER der Timeout greift (Motor drehte bereits)
-      if ((currentVoltage > (minVoltage + inrush_threshold)) || (elapsed > INRUSH_DELAY_MS)) {
+      if ((delta > (g_deltaThreshold * 2)) || (elapsed > g_inrushDelayMs)) {
         inrushPassed = true;
-        minVoltage = currentVoltage; // Reset für die Kompressionsphase
       }
-    } 
-    else {
-      // Phase 2: Kompression (Spannung sinkt auf ein neues Minimum)
-      if (currentVoltage < minVoltage) {
-        minVoltage = currentVoltage;
-        release_confirmations = 0; // Reset, da die Last weiter steigt
-      }
-      
-      // Phase 3: Piston Release (Spannung springt nach oben)
-      if (currentVoltage > (minVoltage + g_adcThreshold)) {
-        release_confirmations++;
-        
-        // Die Spannung muss für 2 aufeinanderfolgende Median-Messungen 
-        // oberhalb des Thresholds bleiben. Ein reiner Stör-Spike wird so ignoriert.
-        if (release_confirmations >= 2) {
-          break; 
+    } else {
+      if (delta > g_deltaThreshold) {
+        int verifyVoltage = readVoltageMedian();
+        if ((verifyVoltage - currentVoltage) >= 0) {
+          break; // Bestätigter Piston Release
         }
-      } else {
-        // War nur ein Spike, Zähler verwerfen
-        release_confirmations = 0;
       }
     }
 
+    lastVoltage = currentVoltage;
+
     if (elapsed > MAX_RUNTIME_MS) {
-      gearbox_jammed = true; // Jam erkannt!
+      gearbox_jammed = true;
       break; 
     }
+    
+    delay(1); 
   }
 
   unsigned long duration = millis() - startTime;
-
   if (!gearbox_jammed) {
     g_lastCycleDuration = duration;
   }
@@ -247,6 +262,7 @@ void fireSingleCycle() {
   }
 
   digitalWrite(MOTOR_PIN, LOW);
+  delay(5); // Abklingzeit für induktive Abschaltspitze
 }
 
 void setup() {
@@ -254,58 +270,85 @@ void setup() {
   pinMode(MOTOR_PIN, OUTPUT);
   digitalWrite(MOTOR_PIN, LOW);
 
+  // ADC Prescaler auf 16 setzen (500 kHz bei 8 MHz Takt -> ~26 µs pro ADC-Read)
+  ADCSRA = (ADCSRA & ~((1 << ADPS2) | (1 << ADPS1) | (1 << ADPS0))) | (1 << ADPS2);
+
   analogReference(INTERNAL2V56);
+  delay(20);
 
   if (digitalRead(TRIGGER_PIN) == LOW) {
     unsigned long holdStart = millis();
-    while (digitalRead(TRIGGER_PIN) == LOW) {
-      if (millis() - holdStart >= 2000) {
-        runProgrammingMode();
-        break;
+    unsigned long highStart = 0;
+    while (true) {
+      if (digitalRead(TRIGGER_PIN) == LOW) {
+        highStart = 0;
+        if (millis() - holdStart >= 2000) {
+          runProgrammingMode();
+          break;
+        }
+      } else {
+        if (highStart == 0) highStart = millis();
+        if (millis() - highStart > 30) break;
       }
     }
   }
 
   loadEEPROM();
+  checkUnderVoltage(); // Sofortprüfung beim Anstecken
+  g_lastActivityTime = millis();
 }
 
 void loop() {
+  // Dauerhafte Sperre nach ausgelöster Under-Voltage Protection
+  if (g_lowBatteryLockout) {
+    return;
+  }
+
+  // Alle 30 Sekunden ohne Schussaktivität Akkuspannung prüfen
+  if (millis() - g_lastActivityTime >= UVP_CHECK_INTERVAL_MS) {
+    checkUnderVoltage();
+    g_lastActivityTime = millis();
+    if (g_lowBatteryLockout) return;
+  }
+
   if (digitalRead(TRIGGER_PIN) == LOW) {
+    unsigned long pressCheck = millis();
+    while (millis() - pressCheck < 12) {
+      if (digitalRead(TRIGGER_PIN) == HIGH) return;
+    }
 
     // MODE 1: SEMI AUTO
     if (g_fireMode == 1) {
       fireSingleCycle();
-      delay(10);
-      while (digitalRead(TRIGGER_PIN) == LOW) { }
-      delay(10);
+      waitForTriggerState(HIGH, 20);
     }
 
     // MODE 2: BINARY TRIGGER
     else if (g_fireMode == 2) {
       fireSingleCycle();
-      delay(10);
-      while (digitalRead(TRIGGER_PIN) == LOW) { }
-      delay(10);
+      waitForTriggerState(HIGH, 20);
       fireSingleCycle();
+      waitForTriggerState(HIGH, 20);
     }
 
     // MODE 3: 3-ROUND BURST
     else if (g_fireMode == 3) {
       for (int i = 0; i < 3; i++) {
         fireSingleCycle();
-        if (digitalRead(TRIGGER_PIN) == HIGH) break;
+        if (!isTriggerStillPressed()) break;
       }
-      delay(10);
-      while (digitalRead(TRIGGER_PIN) == LOW) { }
-      delay(10);
+      waitForTriggerState(HIGH, 20);
     }
     
     // MODE 4: FULL AUTO
     else if (g_fireMode == 4) {
-      while (digitalRead(TRIGGER_PIN) == LOW) {
+      while (isTriggerStillPressed()) {
         fireSingleCycle();
       }
-      delay(10); // Leichtes Entprellen nach dem Loslassen im Full Auto
+      waitForTriggerState(HIGH, 20);
     }
+
+    // Timer für UVP-Ruheprüfung nach jedem Schussvorgang zurücksetzen
+    g_lastActivityTime = millis();
   }
 }
