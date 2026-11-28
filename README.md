@@ -2,6 +2,8 @@
 
 A source-available (non-commercial), compact (28mm x 35mm) Electronic Fire Control (EFC) and MOSFET board designed for Airsoft Automatic Electric Guns (AEGs). Designed completely in **KiCad** using open-source tools, this project aims to provide a reliable, high-performance, programmable DIY alternative to commercial MOSFET units.
 
+For informations about the DIY costs see the [Bill of materials](BOM.md)
+
 ---
 
 ## Key Features
