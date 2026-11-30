@@ -82,9 +82,9 @@
 			(subtractmaskfromsilk no)
 			(outputformat 1)
 			(mirror no)
-			(drillshape 1)
+			(drillshape 0)
 			(scaleselection 1)
-			(outputdirectory "")
+			(outputdirectory "../../PlatformIO/ATTiny85 EFC/ATTiny EFC/schematics/")
 		)
 	)
 	(footprint "Connector_PinHeader_2.54mm:PinHeader_2x03_P2.54mm_Vertical"
@@ -9150,7 +9150,7 @@
 		)
 		(polygon
 			(pts
-				(xy 145.923 50.8) (xy 180.848 50.927) (xy 180.086 92.71) (xy 146.812 93.218) (xy 146.05 50.927)
+				(xy 148.844 53.34) (xy 177.292 53.34) (xy 177.165 88.646) (xy 148.844 88.646)
 			)
 		)
 		(filled_polygon
