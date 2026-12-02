@@ -13,27 +13,22 @@ For informations about the DIY costs see the [Bill of materials](BOM.md)
 * **Compact Round Design:** ~28 mm footprint tailored for tight spaces (e.g., buffer tubes or gearboxes).
 * **High-Current Power Stage:** Engineered with massive copper traces, an active gate driver, and a low $R_{DS(on)}$ power MOSFET to easily handle peak motor currents (~40 A+).
 * **100% Free & Source Available:** All schematics, PCB layouts, and firmware are freely available and built using open-source toolchains.
-* **Programmable** though trigger menu, can select sensitivity of cycle detection, firemode and pre cocking
+* **Programmable** through trigger menu, can select sensitivity of cycle detection, firemode and pre cocking
+  * for instructions see [Instructions DE](./doc/instructions%20programming%20mode%20de.md) or [Instructions EN](./doc/instructions%20programming%20mode%20en.md)
 * **LiPo battery under voltage protection**, when battery runs out of charge, the motor will beep 3 times and won't shoot anymore
 * **4 available firemodes** - single, binary, 3round burst and autofire
 * **Precocking** with 5 possible options, 0% - 40% of cycle time
 * **Custom footprint for Mosfet** accepts many kinds of common Mosfets (D2PAK7, TO-263-3 and so on)
 * **Rev.2 PCB breaks out unused ATTiny pins** for additional customizability
 
-
-
 ## Planned Features
 
 * Alternate firemode - select your current firemode with fire selector on free pins
 * 4s LiPo support - Hardware should be able to handle 4s voltages but i don't have a proper setup to test the threshold scaling
 
-
-
 ## What won't be implemented
 
-* Active Breaking, would make the schematic more prone to errors
-
-
+* Active Breaking - would make the schematic more prone to errors and may introduce user error (most brushless motors can't handle active breaking)
 
 ## How It Compares
 
